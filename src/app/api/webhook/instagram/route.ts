@@ -150,11 +150,10 @@ async function replyToComment(
   console.log('[IG Webhook] Public comment reply sent:', res.rawText);
 }
 
-async function sendButtonTemplateDm(
+async function sendDmMessage(
   igAccountId: string,
   recipient: DmRecipient,
-  text: string,
-  buttons: DmButton[],
+  messagePayload: Record<string, unknown>,
   accessToken: string,
   contextLabel: string
 ): Promise<void> {
@@ -163,16 +162,7 @@ async function sendButtonTemplateDm(
     method: 'POST',
     body: JSON.stringify({
       recipient,
-      message: {
-        attachment: {
-          type: 'template',
-          payload: {
-            template_type: 'button',
-            text,
-            buttons,
-          },
-        },
-      },
+      message: messagePayload,
     }),
   });
 
@@ -187,25 +177,53 @@ async function sendButtonTemplateDm(
   });
 }
 
+async function sendButtonTemplateDm(
+  igAccountId: string,
+  recipient: DmRecipient,
+  text: string,
+  buttons: DmButton[],
+  accessToken: string,
+  contextLabel: string
+): Promise<void> {
+  await sendDmMessage(
+    igAccountId,
+    recipient,
+    {
+      attachment: {
+        type: 'template',
+        payload: {
+          template_type: 'button',
+          text,
+          buttons,
+        },
+      },
+    },
+    accessToken,
+    contextLabel
+  );
+}
+
 async function sendFollowerGateDm(
   igAccountId: string,
   recipient: DmRecipient,
   gateMessage: string,
   accessToken: string
 ): Promise<void> {
-  await sendButtonTemplateDm(
+  await sendDmMessage(
     igAccountId,
     recipient,
-    gateMessage,
-    [
-      {
-        type: 'postback',
-        title: VERIFY_FOLLOW_BUTTON_TITLE,
-        payload: VERIFY_FOLLOW_PAYLOAD,
-      },
-    ],
+    {
+      text: gateMessage,
+      quick_replies: [
+        {
+          content_type: 'text',
+          title: VERIFY_FOLLOW_BUTTON_TITLE,
+          payload: VERIFY_FOLLOW_PAYLOAD,
+        },
+      ],
+    },
     accessToken,
-    'follower gate DM'
+    'follower gate DM (quick_replies)'
   );
 }
 
