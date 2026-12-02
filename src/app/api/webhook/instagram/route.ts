@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, isSupabaseConfigured } from '@/lib/supabase';
+import {
+  DEFAULT_TARGET_URL,
+  isValidExternalTargetUrl,
+  resolveAutomationTargetUrl,
+} from '@/lib/target-url';
 import type { IgAutomation, IgUserState } from '@/types/automation';
 
 const GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
@@ -11,7 +16,6 @@ const NOT_FOLLOWING_REMINDER_MESSAGE =
   "Looks like you haven't followed yet! Hit follow first, then tap the button below to unlock your link 👇";
 const DEFAULT_SUCCESS_MESSAGE =
   "You're all set! Thanks for following — tap the button below to open your link 👇";
-const FALLBACK_TARGET_URL = 'https://www.englishaidol.com/go/dimas-70a3dc1a';
 
 interface MetaCommentValue {
   id?: string;
@@ -179,28 +183,6 @@ async function sendFollowerGateDm(
   );
 }
 
-function resolveTargetUrl(
-  automation: Partial<IgAutomation> & Record<string, unknown>
-): string {
-  const candidates = [
-    automation.target_url,
-    automation.url,
-    automation.link_url,
-    automation.redirect_url,
-  ];
-
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string') {
-      const trimmed = candidate.trim();
-      if (/^https?:\/\//i.test(trimmed)) {
-        return trimmed;
-      }
-    }
-  }
-
-  return FALLBACK_TARGET_URL;
-}
-
 async function sendSuccessLinkDm(
   igAccountId: string,
   igUserId: string,
@@ -208,9 +190,9 @@ async function sendSuccessLinkDm(
   targetUrl: string,
   accessToken: string
 ): Promise<void> {
-  const safeTargetUrl = /^https?:\/\//i.test(targetUrl.trim())
+  const safeTargetUrl = isValidExternalTargetUrl(targetUrl)
     ? targetUrl.trim()
-    : FALLBACK_TARGET_URL;
+    : DEFAULT_TARGET_URL;
 
   await sendButtonTemplateDm(
     igAccountId,
@@ -413,7 +395,7 @@ async function handlePostbackEvent(
       console.error('[IG Webhook] Failed to mark user verified:', updateError);
     }
 
-    const targetUrl = resolveTargetUrl(automation);
+    const targetUrl = resolveAutomationTargetUrl(automation);
 
     await sendSuccessLinkDm(
       igAccountId,
@@ -500,6 +482,7 @@ export async function POST(request: NextRequest) {
       .from('ig_automations')
       .select('*')
       .eq('is_active', true)
+      .order('created_at', { ascending: false })
       .returns<IgAutomation[]>();
 
     if (error) {

@@ -1,15 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseAdmin, isSupabaseConfigured } from '@/lib/supabase';
+import {
+  DEFAULT_TARGET_URL,
+  isValidExternalTargetUrl,
+} from '@/lib/target-url';
 import type { CreateAutomationInput, IgAutomation } from '@/types/automation';
-
-function isValidHttpUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 export async function GET() {
   if (!isSupabaseConfigured()) {
@@ -67,30 +62,29 @@ export async function POST(request: NextRequest) {
   }
 
   const keyword = body.keyword?.trim() ?? '';
-  const target_url = body.target_url?.trim() ?? '';
+  const rawTargetUrl = body.target_url?.trim() ?? '';
   const comment_reply = body.comment_reply?.trim() ?? '';
   const gate_message = body.gate_message?.trim() ?? '';
   const success_message = body.success_message?.trim() ?? '';
 
-  if (
-    !keyword ||
-    !target_url ||
-    !comment_reply ||
-    !gate_message ||
-    !success_message
-  ) {
+  if (!keyword || !comment_reply || !gate_message || !success_message) {
     return NextResponse.json(
-      { error: 'Semua field wajib diisi.' },
+      { error: 'Keyword, balasan komentar, gate message, dan success message wajib diisi.' },
       { status: 400 }
     );
   }
 
-  if (!isValidHttpUrl(target_url)) {
+  if (rawTargetUrl && !isValidExternalTargetUrl(rawTargetUrl)) {
     return NextResponse.json(
-      { error: 'Target URL harus diawali http:// atau https://.' },
+      {
+        error:
+          'Target URL harus berupa link tujuan eksternal (http:// atau https://) dan bukan URL profil Instagram.',
+      },
       { status: 400 }
     );
   }
+
+  const target_url = rawTargetUrl || DEFAULT_TARGET_URL;
 
   try {
     const supabase = getSupabaseAdmin();

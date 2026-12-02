@@ -291,20 +291,22 @@ export default function DashboardPage() {
                     htmlFor="target_url"
                     className="block text-xs font-medium text-zinc-300"
                   >
-                    Target URL
+                    Target URL (Link Tujuan DM)
                   </label>
                   <input
                     id="target_url"
                     name="target_url"
                     type="url"
-                    required
                     value={form.target_url}
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, target_url: e.target.value }))
                     }
-                    placeholder="https://domainanda.com/resource"
+                    placeholder="https://www.englishaidol.com/go/dimas-70a3dc1a"
                     className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-600 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                   />
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Link tujuan untuk tombol Open Link (bukan URL profil Instagram). Kosongkan untuk memakai link default.
+                  </p>
                 </div>
 
                 <div>
