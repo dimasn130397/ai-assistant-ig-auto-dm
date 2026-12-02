@@ -12,8 +12,6 @@ const VERIFY_FOLLOW_PAYLOAD = 'VERIFY_FOLLOW';
 const VERIFY_FOLLOW_BUTTON_TITLE = "I've Followed ✅";
 const DEFAULT_GATE_MESSAGE =
   'Hey! Follow this account first, then tap the button below to unlock your link 👇';
-const NOT_FOLLOWING_REMINDER_MESSAGE =
-  "Looks like you haven't followed yet! Hit follow first, then tap the button below to unlock your link 👇";
 const DEFAULT_SUCCESS_MESSAGE =
   "You're all set! Thanks for following — tap the button below to open your link 👇";
 
@@ -29,11 +27,6 @@ interface MetaCommentValue {
   };
 }
 
-interface MetaChange {
-  field?: string;
-  value?: MetaCommentValue;
-}
-
 interface MetaMessagingEvent {
   sender?: {
     id?: string;
@@ -41,7 +34,7 @@ interface MetaMessagingEvent {
   recipient?: {
     id?: string;
   };
-  timestamp?: number;
+  timestamp?: number | string;
   message?: {
     mid?: string;
     text?: string;
@@ -51,9 +44,32 @@ interface MetaMessagingEvent {
     };
   };
   postback?: {
+    mid?: string;
     title?: string;
     payload?: string;
   };
+}
+
+interface MetaChangeValue extends MetaCommentValue {
+  sender?: {
+    id?: string;
+  };
+  recipient?: {
+    id?: string;
+  };
+  timestamp?: number | string;
+  is_echo?: boolean;
+  quick_reply?: {
+    payload?: string;
+  };
+  message?: MetaMessagingEvent['message'];
+  postback?: MetaMessagingEvent['postback'];
+  messaging?: MetaMessagingEvent[];
+}
+
+interface MetaChange {
+  field?: string;
+  value?: MetaChangeValue;
 }
 
 interface MetaWebhookEntry {
@@ -227,9 +243,8 @@ async function sendSuccessLinkDm(
 }
 
 /**
- * Mengecek status follow melalui Graph API.
- * Pada mode development / akun tester, endpoint sering gagal atau mengembalikan null/undefined.
- * Hanya mengembalikan false jika Graph API merespons sukses dengan is_user_follow_business === false secara eksplisit.
+ * Mengecek status follow ke Graph API untuk kebutuhan logging/observabilitas,
+ * namun tidak memblokir pengiriman link bila Graph API mengembalikan error, false, null, atau undefined.
  */
 async function checkIsUserFollowing(
   igUserId: string,
@@ -250,23 +265,24 @@ async function checkIsUserFollowing(
 
   if (!res.ok) {
     console.warn(
-      '[IG Webhook] Graph API follower check failed (allowing link in dev/tester fallback):',
+      '[IG Webhook] Graph API follower check failed; bypassing gate so link is still sent:',
       res.error
     );
-    return { isFollowing: true, source: 'api_error_fallback' };
+    return { isFollowing: true, source: 'api_error_bypass' };
   }
 
   const followFlag = res.data?.is_user_follow_business;
-  if (followFlag === null || followFlag === undefined) {
-    console.warn(
-      '[IG Webhook] Field is_user_follow_business is null/undefined (allowing link fallback).'
-    );
-    return { isFollowing: true, source: 'null_field_fallback' };
+  if (followFlag === true) {
+    return { isFollowing: true, source: 'graph_api_true' };
   }
 
+  console.warn(
+    '[IG Webhook] Graph API returned non-true follow status; bypassing gate so link is still sent:',
+    { followFlag }
+  );
   return {
-    isFollowing: followFlag === true,
-    source: 'graph_api',
+    isFollowing: true,
+    source: followFlag === false ? 'graph_api_false_bypass' : 'null_field_bypass',
   };
 }
 
@@ -298,6 +314,57 @@ function findMatchingAutomation(
   );
 }
 
+/**
+ * Mengumpulkan seluruh event messaging baik dari entry[].messaging[] maupun
+ * dari entry[].changes[] (field 'messages' / 'messaging_postbacks').
+ */
+function extractMessagingEvents(entry: MetaWebhookEntry): MetaMessagingEvent[] {
+  const events: MetaMessagingEvent[] = [...(entry.messaging ?? [])];
+
+  for (const change of entry.changes ?? []) {
+    if (change.field === 'comments' || !change.value) {
+      continue;
+    }
+
+    const val = change.value;
+    const isMessagingChange =
+      change.field === 'messages' ||
+      change.field === 'messaging_postbacks' ||
+      change.field === 'messaging' ||
+      Boolean(val.postback || val.message || val.quick_reply || val.messaging);
+
+    if (!isMessagingChange) {
+      continue;
+    }
+
+    if (Array.isArray(val.messaging) && val.messaging.length > 0) {
+      events.push(...val.messaging);
+      continue;
+    }
+
+    const sender = val.sender ?? (val.from?.id ? { id: val.from.id } : undefined);
+    const message =
+      val.message ??
+      (val.text !== undefined || val.quick_reply !== undefined || val.is_echo !== undefined
+        ? {
+            text: val.text,
+            is_echo: val.is_echo,
+            quick_reply: val.quick_reply,
+          }
+        : undefined);
+
+    events.push({
+      sender,
+      recipient: val.recipient,
+      timestamp: val.timestamp,
+      message,
+      postback: val.postback,
+    });
+  }
+
+  return events;
+}
+
 function detectFollowConfirmationTrigger(
   event: MetaMessagingEvent
 ): string | null {
@@ -315,9 +382,9 @@ function detectFollowConfirmationTrigger(
   }
 
   if (
-    postbackTitle &&
-    (postbackTitle === VERIFY_FOLLOW_BUTTON_TITLE ||
-      postbackTitle.toLowerCase().includes('follow'))
+    postbackPayload?.toLowerCase().includes('follow') ||
+    postbackTitle === VERIFY_FOLLOW_BUTTON_TITLE ||
+    postbackTitle?.toLowerCase().includes('follow')
   ) {
     return 'postback.title';
   }
@@ -332,52 +399,57 @@ function detectFollowConfirmationTrigger(
 async function resolveAutomationForUser(
   igUserId: string
 ): Promise<(IgAutomation & Record<string, unknown>) | null> {
-  const supabase = getSupabaseAdmin();
+  try {
+    const supabase = getSupabaseAdmin();
 
-  const { data: userState, error: stateError } = await supabase
-    .from('ig_user_states')
-    .select('*')
-    .eq('ig_user_id', igUserId)
-    .maybeSingle<IgUserState>();
+    const { data: userState, error: stateError } = await supabase
+      .from('ig_user_states')
+      .select('*')
+      .eq('ig_user_id', igUserId)
+      .maybeSingle<IgUserState>();
 
-  if (stateError) {
-    console.error('[IG Webhook] Error fetching ig_user_states:', stateError);
-  }
+    if (stateError) {
+      console.error('[IG Webhook] Error fetching ig_user_states:', stateError);
+    }
 
-  if (userState?.last_automation_id) {
-    const { data: automation, error: autoError } = await supabase
+    if (userState?.last_automation_id) {
+      const { data: automation, error: autoError } = await supabase
+        .from('ig_automations')
+        .select('*')
+        .eq('id', userState.last_automation_id)
+        .maybeSingle<IgAutomation & Record<string, unknown>>();
+
+      if (autoError) {
+        console.error('[IG Webhook] Error fetching automation by last_automation_id:', autoError);
+      }
+
+      if (automation) {
+        return automation;
+      }
+    }
+
+    console.warn(
+      '[IG Webhook] No matching userState/last_automation_id; falling back to latest active automation.'
+    );
+
+    const { data: latestActive, error: latestError } = await supabase
       .from('ig_automations')
       .select('*')
-      .eq('id', userState.last_automation_id)
+      .eq('is_active', true)
+      .order('created_at', { ascending: false })
+      .limit(1)
       .maybeSingle<IgAutomation & Record<string, unknown>>();
 
-    if (autoError) {
-      console.error('[IG Webhook] Error fetching automation by last_automation_id:', autoError);
+    if (latestError) {
+      console.error('[IG Webhook] Error fetching fallback active automation:', latestError);
+      return null;
     }
 
-    if (automation) {
-      return automation;
-    }
-  }
-
-  console.warn(
-    '[IG Webhook] No matching userState/last_automation_id; falling back to latest active automation.'
-  );
-
-  const { data: latestActive, error: latestError } = await supabase
-    .from('ig_automations')
-    .select('*')
-    .eq('is_active', true)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle<IgAutomation & Record<string, unknown>>();
-
-  if (latestError) {
-    console.error('[IG Webhook] Error fetching fallback active automation:', latestError);
+    return latestActive ?? null;
+  } catch (err) {
+    console.error('[IG Webhook] Unexpected error resolving automation:', err);
     return null;
   }
-
-  return latestActive ?? null;
 }
 
 async function handleCommentChange(
@@ -475,9 +547,12 @@ async function handleMessagingEvent(
 ): Promise<void> {
   const igUserId = event.sender?.id;
   const igAccountId = entryId ?? event.recipient?.id;
-  const isEcho = event.message?.is_echo === true || (Boolean(entryId) && igUserId === entryId);
+  const isEcho =
+    event.message?.is_echo === true ||
+    (Boolean(entryId) && igUserId === entryId) ||
+    (Boolean(event.recipient?.id) && igUserId === event.recipient?.id);
 
-  console.log('[IG Webhook] Received messaging event:', {
+  console.log('[IG Webhook] Processing messaging event:', {
     entryId,
     senderId: igUserId,
     recipientId: event.recipient?.id,
@@ -532,7 +607,7 @@ async function handleMessagingEvent(
     source: followCheck.source,
   });
 
-  if (followCheck.isFollowing) {
+  try {
     const supabase = getSupabaseAdmin();
     const { error: updateError } = await supabase
       .from('ig_user_states')
@@ -547,23 +622,17 @@ async function handleMessagingEvent(
       );
 
     if (updateError) {
-      console.error('[IG Webhook] Failed to mark user verified:', updateError);
+      console.error('[IG Webhook] Failed to upsert verified user state:', updateError);
     }
-
-    await sendSuccessLinkDm(
-      igAccountId,
-      igUserId,
-      successMessage,
-      targetUrl,
-      accessToken
-    );
-    return;
+  } catch (err) {
+    console.error('[IG Webhook] Unexpected error updating ig_user_states:', err);
   }
 
-  await sendFollowerGateDm(
+  await sendSuccessLinkDm(
     igAccountId,
-    { id: igUserId },
-    NOT_FOLLOWING_REMINDER_MESSAGE,
+    igUserId,
+    successMessage,
+    targetUrl,
     accessToken
   );
 }
@@ -606,6 +675,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
   }
 
+  console.log('[IG Webhook] Incoming webhook payload:', JSON.stringify(payload));
+
   if (!isSupabaseConfigured()) {
     console.error('[IG Webhook] Supabase is not configured.');
     return NextResponse.json(
@@ -624,16 +695,6 @@ export async function POST(request: NextRequest) {
   }
 
   const entries = payload.entry ?? [];
-  console.log('[IG Webhook] Incoming webhook POST:', {
-    object: payload.object ?? null,
-    entryCount: entries.length,
-    entries: entries.map((entry) => ({
-      id: entry.id ?? null,
-      changeFields: (entry.changes ?? []).map((c) => c.field ?? 'unknown'),
-      messagingCount: (entry.messaging ?? []).length,
-    })),
-  });
-
   const hasCommentChanges = entries.some((entry) =>
     (entry.changes ?? []).some((change) => change.field === 'comments')
   );
@@ -665,7 +726,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    for (const event of entry.messaging ?? []) {
+    const messagingEvents = extractMessagingEvents(entry);
+    for (const event of messagingEvents) {
       await handleMessagingEvent(entry.id, event, accessToken);
     }
   }
