@@ -343,8 +343,10 @@ function extractMessagingEvents(entry: MetaWebhookEntry): MetaMessagingEvent[] {
     }
 
     const sender = val.sender ?? (val.from?.id ? { id: val.from.id } : undefined);
+    const normalizedValMessage =
+      typeof val.message === 'string' ? { text: val.message } : val.message;
     const message =
-      val.message ??
+      normalizedValMessage ??
       (val.text !== undefined || val.quick_reply !== undefined || val.is_echo !== undefined
         ? {
             text: val.text,
@@ -546,7 +548,10 @@ async function handleMessagingEvent(
   accessToken: string
 ): Promise<void> {
   const igUserId = event.sender?.id;
-  const igAccountId = entryId ?? event.recipient?.id;
+  const igAccountId =
+    (entryId && entryId !== '0' ? entryId : undefined) ??
+    event.recipient?.id ??
+    entryId;
   const isEcho =
     event.message?.is_echo === true ||
     (Boolean(entryId) && igUserId === entryId) ||
@@ -727,6 +732,10 @@ export async function POST(request: NextRequest) {
     }
 
     const messagingEvents = extractMessagingEvents(entry);
+    console.log('[IG Webhook] Extracted messaging events for entry:', {
+      entryId: entry.id ?? null,
+      count: messagingEvents.length,
+    });
     for (const event of messagingEvents) {
       await handleMessagingEvent(entry.id, event, accessToken);
     }
