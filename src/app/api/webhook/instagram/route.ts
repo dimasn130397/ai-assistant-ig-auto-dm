@@ -209,21 +209,19 @@ async function sendFollowerGateDm(
   gateMessage: string,
   accessToken: string
 ): Promise<void> {
-  await sendDmMessage(
+  await sendButtonTemplateDm(
     igAccountId,
     recipient,
-    {
-      text: gateMessage,
-      quick_replies: [
-        {
-          content_type: 'text',
-          title: VERIFY_FOLLOW_BUTTON_TITLE,
-          payload: VERIFY_FOLLOW_PAYLOAD,
-        },
-      ],
-    },
+    gateMessage,
+    [
+      {
+        type: 'postback',
+        title: VERIFY_FOLLOW_BUTTON_TITLE,
+        payload: VERIFY_FOLLOW_PAYLOAD,
+      },
+    ],
     accessToken,
-    'follower gate DM (quick_replies)'
+    'follower gate DM (button template)'
   );
 }
 
